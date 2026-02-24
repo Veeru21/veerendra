@@ -1,0 +1,78 @@
+import os
+from fastapi import FastAPI
+from pydantic import BaseModel
+from dotenv import load_dotenv
+from openai import OpenAI
+import chromadb
+from chromadb.utils import embedding_functions
+from fastapi.middleware.cors import CORSMiddleware
+
+load_dotenv()
+client = OpenAI()
+
+app = FastAPI()
+
+# Allow frontend connection
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+embedding_function = embedding_functions.OpenAIEmbeddingFunction(
+    api_key=os.getenv("OPENAI_API_KEY"),
+    model_name="text-embedding-3-small"
+)
+
+chroma_client = chromadb.Client()
+collection = chroma_client.get_or_create_collection(
+    name="ca_knowledge",
+    embedding_function=embedding_function
+)
+
+def load_knowledge():
+    folder = "knowledge"
+    for file in os.listdir(folder):
+        with open(f"{folder}/{file}", "r", encoding="utf-8") as f:
+            content = f.read()
+            collection.add(documents=[content], ids=[file])
+
+load_knowledge()
+
+class Query(BaseModel):
+    question: str
+
+@app.post("/ask")
+def ask_question(query: Query):
+    results = collection.query(
+        query_texts=[query.question],
+        n_results=2
+    )
+
+    context = " ".join(results["documents"][0])
+
+    prompt = f"""
+    You are CA Assist AI.
+    Answer strictly based on Indian CA syllabus and law.
+
+    Context:
+    {context}
+
+    Question:
+    {query.question}
+    """
+
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[
+            {"role": "system", "content": "You are a Chartered Accountant assistant."},
+            {"role": "user", "content": prompt}
+        ]
+    )
+
+    return {
+        "answer": response.choices[0].message.content,
+        "disclaimer": "Educational use only. Verify with ICAI notifications."
+    }
